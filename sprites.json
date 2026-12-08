@@ -1,0 +1,71 @@
+{
+  "frame_w": 40,
+  "frame_h": 32,
+  "facing": "right",
+  "animations": {
+    "idle": {
+      "row": 0,
+      "frames": 4,
+      "fps": 4
+    },
+    "walk": {
+      "row": 1,
+      "frames": 4,
+      "fps": 8
+    },
+    "run": {
+      "row": 2,
+      "frames": 4,
+      "fps": 12
+    },
+    "sit": {
+      "row": 3,
+      "frames": 4,
+      "fps": 3
+    },
+    "sleep": {
+      "row": 4,
+      "frames": 4,
+      "fps": 2
+    },
+    "sleep_sploot": {
+      "row": 5,
+      "frames": 4,
+      "fps": 2
+    },
+    "sniff": {
+      "row": 6,
+      "frames": 4,
+      "fps": 6
+    },
+    "bark": {
+      "row": 7,
+      "frames": 4,
+      "fps": 6
+    },
+    "jump": {
+      "row": 8,
+      "frames": 2,
+      "fps": 8
+    },
+    "held": {
+      "row": 9,
+      "frames": 2,
+      "fps": 5
+    },
+    "stretch": {
+      "row": 10,
+      "frames": 4,
+      "fps": 3
+    },
+    "alert": {
+      "row": 11,
+      "frames": 5,
+      "fps": 5
+    }
+  },
+  "seasons": [
+    "winter",
+    "summer"
+  ]
+}

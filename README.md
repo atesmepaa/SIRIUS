@@ -26,6 +26,13 @@ Kalıcı kurulum + oturum açılışında otomatik başlatma: `./install.sh`
 - **Pencerelerin üstüne çıksın (KDE):** Açık pencerelerin üst kenarına zıplar, orada
   gezer ve uyur. Pencere taşınınca onunla gider; kapanınca, küçülünce ya da üstü
   başka pencereyle örtülünce düşer.
+- **Panelin üstüne çıksın (KDE):** Yüzen (ekranın altına değmeyen) bir panelin varsa Sirius
+  yürürken panele gelince üstüne zıplar, üstünde yürür, diğer uçtan iner. Panelin üstünde
+  havada duruyor ya da panele gömülüyorsa `settings.json` içindeki `panel_inset` değerini
+  değiştir (varsayılan 8; havada duruyorsa büyüt, gömülüyorsa küçült).
+- **Oyun modu (KDE):** Aktif pencere tam ekran olunca (oyun, tam ekran video, kenarlıksız
+  tam ekran oyunlar dahil) Sirius gizlenir, çıkınca geri gelir. Böylece oyunun önüne
+  geçmez ve KWin'in tam ekran optimizasyonunu (direct scanout) bozmaz.
 - **Gece uyusun, sabah gerinsin:** 23:00–07:00 arası çoğunlukla uyur; uyanınca gerinip esner.
 - **Saat başı mola hatırlat:** 09:00–23:00 arası her saat başı ekranın sağına bir kapı çıkar,
   Sirius kapının önüne koşup havlar: "Mola zamanı! Biraz yürüyelim mi?" Sirius'a, kapıya

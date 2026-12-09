@@ -52,6 +52,9 @@ DEFAULTS = {
     "break_reminder": True,    # saat başı mola
     "break_start": 9, "break_end": 23,
     "notify_bark": True,       # bildirimlere havla
+    "game_mode": True,         # tam ekran oyun/videoda gizlen
+    "panel_walk": True,        # panelin üstüne çıksın
+    "panel_inset": 8,          # yüzen panelin pencere kenarı ile görünen kenarı arası boşluk (px)
 }
 
 DURATIONS = {
@@ -148,16 +151,41 @@ function sendWindows() {
     for (var i = 0; i < list.length; i++) {
         var w = list[i];
         try {
-            if (!w.normalWindow || w.minimized || w.fullScreen || w.deleted) continue;
+            var isDock = !!w.dock;
+            if (!(w.normalWindow || isDock) || w.minimized || w.fullScreen || w.deleted) continue;
             if (String(w.caption).indexOf("Sirius") === 0) continue;
             if (!onCurrentDesktop(w)) continue;
             var g = w.frameGeometry;
-            out.push([String(w.internalId), g.x, g.y, g.width, g.height]);
+            out.push([String(w.internalId), g.x, g.y, g.width, g.height, isDock ? 1 : 0]);
         } catch (e) {}
     }
     callDBus(FR, "/", FR, "wins", JSON.stringify({vg: vg(), wins: out}));
 }
+function activeWin() {
+    return workspace.activeWindow !== undefined ? workspace.activeWindow : workspace.activeClient;
+}
+var lastFs = "";
+function sendFs() {
+    var fs = "0";
+    try {
+        var w = activeWin();
+        if (w && String(w.caption).indexOf("Sirius") !== 0) {
+            if (w.fullScreen) fs = "1";
+            else if (w.noBorder && w.output) {           // kenarlıksız tam ekran oyunlar
+                var g = w.frameGeometry, o = w.output.geometry;
+                if (g.x <= o.x && g.y <= o.y && g.x + g.width >= o.x + o.width
+                    && g.y + g.height >= o.y + o.height) fs = "1";
+            }
+        }
+    } catch (e) {}
+    if (fs !== lastFs) {
+        lastFs = fs;
+        callDBus(FR, "/", FR, "fullscreen", fs);
+    }
+}
 function hook(w) {
+    try { w.fullScreenChanged.connect(sendFs); } catch (e) {}
+    try { w.frameGeometryChanged.connect(sendFs); } catch (e) {}
     try { w.frameGeometryChanged.connect(sendWindows); } catch (e) {}
     try { w.minimizedChanged.connect(sendWindows); } catch (e) {}
     try { w.fullScreenChanged.connect(sendWindows); } catch (e) {}
@@ -168,6 +196,7 @@ function added(w) { hook(w); sendWindows(); }
 function activated() {
     callDBus(FR, "/", FR, "activated", "");
     sendWindows();
+    sendFs();
 }
 if (workspace.windowAdded !== undefined) {
     workspace.windowAdded.connect(added);
@@ -182,9 +211,11 @@ if (workspace.windowAdded !== undefined) {
 }
 try { workspace.stackingOrderChanged.connect(sendWindows); } catch (e) {}
 try { workspace.currentDesktopChanged.connect(sendWindows); } catch (e) {}
+try { workspace.windowRemoved.connect(sendFs); } catch (e) {}
 workspace.cursorPosChanged.connect(sendCursor);
 sendCursor();
 sendWindows();
+sendFs();
 """ % DBUS_NAME
 
 
@@ -192,6 +223,7 @@ sendWindows();
 class KWinBridge(QObject):
     windowsChanged = pyqtSignal()
     activatedChanged = pyqtSignal()
+    fullscreenChanged = pyqtSignal(bool)
 
     def __init__(self):
         super().__init__()
@@ -254,13 +286,19 @@ class KWinBridge(QObject):
             d = json.loads(data)
             m, sx, sy = self._mapper(*d["vg"])
             out = []
-            for wid, x, y, w, h in d["wins"]:
+            for item in d["wins"]:
+                wid, x, y, w, h = item[:5]
+                dock = bool(item[5]) if len(item) > 5 else False
                 qx, qy = m(x, y)
-                out.append((wid, qx, qy, w * sx, h * sy))
+                out.append((wid, qx, qy, w * sx, h * sy, dock))
         except (ValueError, KeyError, TypeError):
             return
         self.win_list = out
         self.windowsChanged.emit()
+
+    @pyqtSlot(str)
+    def fullscreen(self, flag):
+        self.fullscreenChanged.emit(flag == "1")
 
     @pyqtSlot(str)
     def activated(self, _):
@@ -437,6 +475,9 @@ class Sirius(QWidget):
         self.bridge = KWinBridge()
         self.bridge.windowsChanged.connect(self._rebuild_platforms)
         self.bridge.activatedChanged.connect(self._on_activated)
+        self.bridge.fullscreenChanged.connect(self._on_fullscreen)
+        self.game_hidden = False
+        self.fullscreen_now = False
         self.menu_guard = QTimer(self)
         self.menu_guard.timeout.connect(self._guard_menu)
         self.notifier = NotifyWatcher()
@@ -584,10 +625,29 @@ class Sirius(QWidget):
 
     def _rebuild_platforms(self):
         plats = []
-        if self.windows_enabled():
+        if self.bridge.active:
             screens = [s.availableGeometry() for s in QGuiApplication.screens()]
-            wins = self.bridge.win_list
-            for i, (wid, x, y, w, h) in enumerate(wins):
+            allwins = self.bridge.win_list
+            # panel: zeminin üstünde duran (yer ayırmayan / yüzen) alt paneller
+            if self.settings["panel_walk"]:
+                inset = self.settings["panel_inset"]
+                for (wid, x, y, w, h, dock) in allwins:
+                    if not dock:
+                        continue
+                    scr = next((g.adjusted(0, 0, 0, 200) for g in screens
+                                if x < g.right() and x + w > g.left()
+                                and g.top() + g.height() / 2 < y <= g.bottom() + 200), None)
+                    if scr is None:
+                        continue
+                    floor = self.screen_geo.bottom() + 1 + self.args.ground_offset
+                    top = y + inset
+                    if top > floor - 10 * self.m:        # panel zaten zemin hizasında
+                        continue
+                    x0, x1 = x + inset, x + w - inset
+                    if x1 - x0 >= self.fw * 0.9:
+                        plats.append({"id": wid, "y": top, "x0": x0, "x1": x1, "wx": x, "dock": True})
+            wins = [w for w in allwins if not w[5]] if self.settings["window_walk"] else []
+            for i, (wid, x, y, w, h, _) in enumerate(wins):
                 if w < self.fw or h < 60:
                     continue
                 scr = next((g for g in screens if g.top() <= y <= g.bottom()
@@ -595,7 +655,7 @@ class Sirius(QWidget):
                 if scr is None or y - self.fh * 0.8 < scr.top() or y > scr.bottom() - 40:
                     continue
                 segs = [(max(x, scr.left()), min(x + w, scr.right() + 1))]
-                for (_, ax, ay, aw, ah) in wins[i + 1:]:       # üstteki pencereler örtüyor mu
+                for (_, ax, ay, aw, ah, _d) in wins[i + 1:]:   # üstteki pencereler örtüyor mu
                     if ay - 2 <= y <= ay + ah:
                         segs = self._subtract(segs, ax, ax + aw)
                 for s0, s1 in segs:
@@ -647,7 +707,7 @@ class Sirius(QWidget):
         feet = self.y + self.fh - self.sink
         cur = self.plat["id"] if self.plat else None
         return [p for p in self.platforms
-                if p["id"] != cur and p["y"] < feet - 40 * self.m
+                if p["id"] != cur and not p.get("dock") and p["y"] < feet - 40 * self.m
                 and self.screen_geo.contains(QPoint(int((p["x0"] + p["x1"]) / 2), int(p["y"])))]
 
     def start_climb(self):
@@ -687,7 +747,7 @@ class Sirius(QWidget):
         self.x = min(max(self.x, self.min_x()), self.max_x())
         self.set_anim("run")
 
-    def _launch_to(self, p, tx):
+    def _launch_to(self, p, tx, after=None):
         ty = p["y"] - self.fh + self.sink
         g = GRAVITY * self.m
         h = (self.y - ty) + 40 * self.m
@@ -702,25 +762,73 @@ class Sirius(QWidget):
         self.airborne = True
         self.thrown = False
         self.climb = None
-        self.after_land = random.choices(["sleep", "sit", "idle", "sniff"], [4, 2, 2, 1])[0]
+        self.after_land = after or random.choices(["sleep", "sit", "idle", "sniff"], [4, 2, 2, 1])[0]
         self.state = "jump"
         self.set_anim("jump")
 
-    def _hop_down(self):
+    def _hop_down(self, facing=None, after="idle"):
         if not self.plat:
             return
-        # yakın kenara doğru atla
-        mid = (self.plat["x0"] + self.plat["x1"]) / 2
-        self.facing = 1 if self.center_x() > mid else -1
+        if facing is None:               # yakın kenara doğru atla
+            mid = (self.plat["x0"] + self.plat["x1"]) / 2
+            facing = 1 if self.center_x() > mid else -1
+        self.facing = facing
+        dock = self.plat.get("dock")
         self.ignore_plat = self.plat["id"]
         self.plat = None
         self.airborne = True
         self.thrown = False
-        self.vx = 3.5 * self.m * self.facing
+        self.vx = (6.5 if dock else 3.5) * self.m * self.facing
         self.vy = -6.0 * self.m
-        self.after_land = "idle"
+        self.after_land = after
         self.state = "jump"
         self.set_anim("jump")
+
+    # ------------------------------------------------------------ panel
+    def _docks(self):
+        return [p for p in self.platforms if p.get("dock")]
+
+    def _dock_check(self, after=None):
+        """Zemindeyken önüne panel çıktıysa (ya da altında kaldıysa) üstüne zıpla."""
+        if self.plat is not None or self.airborne:
+            return False
+        c = self.center_x()
+        lead = c + self.facing * self.fw * 0.3
+        for p in self._docks():
+            inside = p["x0"] < c < p["x1"]
+            if inside or p["x0"] <= lead <= p["x1"]:
+                if inside:
+                    cx = min(max(c, p["x0"] + self.fw * 0.5), p["x1"] - self.fw * 0.5)
+                elif self.facing > 0:
+                    cx = p["x0"] + self.fw * 0.5
+                else:
+                    cx = p["x1"] - self.fw * 0.5
+                st = after or (self.state if self.state in ("walk", "run") else "walk")
+                self._launch_to(p, cx - self.fw / 2, after=st)
+                if st in ("walk", "run"):
+                    # panelin üstünde yürümeye devam etsin
+                    self.after_land = st
+                return True
+        return False
+
+    def _step_toward(self, target, speed, mode):
+        """Takip/mola: hedefe yürü; panele çık, kenardan in."""
+        dist = target - self.x
+        self.facing = 1 if dist > 0 else -1
+        step = min(speed, abs(dist)) * self.facing
+        if self.plat:
+            nx = self.x + step
+            if nx < self.min_x() - 1 or nx > self.max_x() + 1:
+                self._hop_down(self.facing, after=mode)
+                return
+            self.x = min(max(nx, self.min_x()), self.max_x())
+        else:
+            self.x += step
+            if self._dock_check(after=mode):
+                return
+        if self.state != mode:
+            self.state = mode
+            self.set_anim(mode)
 
     # ------------------------------------------------------------ zaman
     def is_night(self):
@@ -750,7 +858,7 @@ class Sirius(QWidget):
         a = self.anims[name]
         return len(a["frames"]) / a["fps"] * loops
 
-    def set_state(self, state, seconds=None):
+    def set_state(self, state, seconds=None, keep_facing=False):
         self.state = state
         if seconds is None:
             lo, hi = DURATIONS.get(state, (1, 2))
@@ -758,7 +866,7 @@ class Sirius(QWidget):
             if state == "sleep" and self.is_night():
                 seconds *= 4
         self.state_ticks = int(seconds * 1000 / TICK_MS)
-        if state in ("walk", "run") and random.random() < 0.4:
+        if state in ("walk", "run") and not keep_facing and random.random() < 0.4:
             self.facing *= -1
         if state == "run":
             self.zoomie_turns = random.randint(1, 3)
@@ -836,12 +944,12 @@ class Sirius(QWidget):
         target = self.door.x() - self.fw + 7 * self.scale
         dist = target - self.x
         if self.reminding == "go":
+            if self.plat and not self.plat.get("dock"):
+                self._hop_down()
+                return
             if abs(dist) > 3:
-                self.facing = 1 if dist > 0 else -1
                 fast = abs(dist) > 150 * self.m
-                self.x += min((8.0 if fast else 3.0) * self.m, abs(dist)) * self.facing
-                self.state = "run" if fast else "walk"
-                self.set_anim(self.state)
+                self._step_toward(target, (8.0 if fast else 3.0) * self.m, "run" if fast else "walk")
                 return
             self.x, self.facing = target, 1
             self.reminding = "wait"
@@ -934,7 +1042,7 @@ class Sirius(QWidget):
         if self.reminding:
             self.state = "walk"
             return
-        self.set_state(nxt)
+        self.set_state(nxt, keep_facing=True)
 
     def _behave(self):
         self.y = self.ground_y()
@@ -949,12 +1057,15 @@ class Sirius(QWidget):
             self._climb_step()
             return
 
+        if self.plat is None and self._docks() and self._dock_check():
+            return
+
         if s in ("walk", "run"):
             speed = (1.3 if s == "walk" else 4.5) * self.m
             self.x += speed * self.facing
             if self.x <= self.min_x() or self.x >= self.max_x():
-                if self.plat and random.random() < 0.5:
-                    self._hop_down()
+                if self.plat and (self.plat.get("dock") or random.random() < 0.5):
+                    self._hop_down(self.facing if self.plat.get("dock") else None, after=s)
                     return
                 self.x = min(max(self.x, self.min_x()), self.max_x())
                 self.facing *= -1
@@ -972,7 +1083,7 @@ class Sirius(QWidget):
                 self.choose_next()
 
     def _follow_cursor(self):
-        if self.plat:
+        if self.plat and not self.plat.get("dock"):
             self._hop_down()
             return
         if self.state in ("bark", "alert", "stretch"):
@@ -997,12 +1108,7 @@ class Sirius(QWidget):
                 self.state = "sit"
                 self.set_anim("sit")
             return
-        speed = (9.0 if mode == "run" else 3.2) * m
-        self.facing = 1 if dist > 0 else -1
-        self.x += min(speed, ad) * self.facing
-        if self.state != mode:
-            self.state = mode
-            self.set_anim(mode)
+        self._step_toward(target, (9.0 if mode == "run" else 3.2) * m, mode)
 
     # ------------------------------------------------------------ fare
     def mousePressEvent(self, e):
@@ -1105,13 +1211,21 @@ class Sirius(QWidget):
         A["break_test"] = QAction("Mola hatırlatıcısını şimdi dene", self)
         A["break_test"].triggered.connect(self.start_reminder)
         A["notify"] = self._toggle("notify_bark", "Bildirimlere havlasın")
+        A["panel"] = self._toggle("panel_walk", "Panelin üstüne çıksın", self._windows_toggled)
+        if not self.bridge.active:
+            A["panel"].setEnabled(False)
+            A["panel"].setText("Panelin üstüne çıksın (yalnızca KDE)")
+        A["game"] = self._toggle("game_mode", "Oyun modu (tam ekranda gizlen)", self._game_mode_toggled)
+        if not self.bridge.active:
+            A["game"].setEnabled(False)
+            A["game"].setText("Oyun modu (yalnızca KDE)")
 
         # Ayarlar alt menüsü (hem tepside hem sağ tıkta)
         st = self.settings_menu = QMenu("Ayarlar")
         st.addAction(A["seasonal"])
         st.addMenu(self.season_menu)
         st.addSeparator()
-        for k in ("windows", "daynight", "break", "notify"):
+        for k in ("windows", "panel", "game", "daynight", "break", "notify"):
             st.addAction(A[k])
         st.addSeparator()
         st.addAction(A["break_test"])
@@ -1162,6 +1276,27 @@ class Sirius(QWidget):
         if self.menu_away >= 1200:
             self.close_menus()
 
+    # ------------------------------------------------------------ oyun modu
+    def _on_fullscreen(self, fs):
+        self.fullscreen_now = fs
+        if not self.settings["game_mode"]:
+            return
+        if fs and self.isVisible():
+            self.game_hidden = True
+            self.close_menus()
+            self.end_reminder()
+            self.hide()
+        elif not fs and self.game_hidden:
+            self.game_hidden = False
+            self.show()
+            self.raise_()
+
+    def _game_mode_toggled(self):
+        if self.settings["game_mode"]:
+            self._on_fullscreen(self.fullscreen_now)
+        elif self.game_hidden:
+            self._on_fullscreen(False)
+
     def _on_activated(self):
         if self._menus() and time.monotonic() - getattr(self, "menu_opened", 0) > 0.3:
             self.close_menus()
@@ -1205,6 +1340,7 @@ class Sirius(QWidget):
             self.start_climb()
 
     def show_pet(self, visible):
+        self.game_hidden = False
         if visible:
             self.show()
             self.raise_()

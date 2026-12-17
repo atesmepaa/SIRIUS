@@ -14,6 +14,7 @@ belirleyemez; bu yüzden program otomatik olarak XWayland (xcb) ile açılır.
 Pencere konumları ve imleç KDE'de küçük bir KWin betiği ile alınır.
 """
 import argparse
+import re
 import json
 import math
 import os
@@ -153,6 +154,7 @@ function sendWindows() {
         try {
             var isDock = !!w.dock;
             if (!(w.normalWindow || isDock) || w.minimized || w.fullScreen || w.deleted) continue;
+            if (w.hidden) continue;                   // otomatik gizlenen panel içe çekildi
             if (String(w.caption).indexOf("Sirius") === 0) continue;
             if (!onCurrentDesktop(w)) continue;
             var g = w.frameGeometry;
@@ -189,6 +191,7 @@ function hook(w) {
     try { w.frameGeometryChanged.connect(sendWindows); } catch (e) {}
     try { w.minimizedChanged.connect(sendWindows); } catch (e) {}
     try { w.fullScreenChanged.connect(sendWindows); } catch (e) {}
+    try { w.hiddenChanged.connect(sendWindows); } catch (e) {}
 }
 var init = allWindows();
 for (var i = 0; i < init.length; i++) hook(init[i]);
@@ -318,12 +321,18 @@ class KWinBridge(QObject):
 # ==========================================================================
 # Bildirim dinleyici (dbus-monitor ile org.freedesktop.Notifications.Notify)
 # ==========================================================================
+# Şarkı değişince bildirim gönderen çalarlar: bunlara havlamasın
+QUIET_APPS = ("spotify", "elisa", "vlc", "rhythmbox", "strawberry", "clementine", "audacious",
+              "amarok", "lollypop", "mpv", "haruna", "cider", "tidal", "deezer", "youtube music")
+
+
 class NotifyWatcher(QObject):
-    notified = pyqtSignal()
+    notified = pyqtSignal(str)          # uygulama adı
 
     def __init__(self):
         super().__init__()
         self.last = 0.0
+        self.buf = ""
         self.proc = QProcess(self)
         self.proc.readyReadStandardOutput.connect(self._read)
         exe = shutil.which("dbus-monitor")
@@ -334,10 +343,21 @@ class NotifyWatcher(QObject):
             print("dbus-monitor bulunamadı; bildirimlere havlama kapalı.", file=sys.stderr)
 
     def _read(self):
-        data = bytes(self.proc.readAllStandardOutput()).decode(errors="ignore")
-        if "member=Notify" in data and time.monotonic() - self.last > 3:
-            self.last = time.monotonic()
-            self.notified.emit()
+        self.buf += bytes(self.proc.readAllStandardOutput()).decode(errors="ignore")
+        # her Notify çağrısının ilk argümanı uygulama adıdır
+        while True:
+            m = re.search(r'member=Notify[^\n]*\n\s*string "((?:[^"\\]|\\.)*)"', self.buf)
+            if not m:
+                break
+            self.buf = self.buf[m.end():]
+            app = m.group(1)
+            if any(q in app.lower() for q in QUIET_APPS):
+                continue
+            if time.monotonic() - self.last > 3:
+                self.last = time.monotonic()
+                self.notified.emit(app)
+        if len(self.buf) > 8000:
+            self.buf = self.buf[-4000:]
 
     def stop(self):
         if self.proc.state() != QProcess.ProcessState.NotRunning:
@@ -476,6 +496,9 @@ class Sirius(QWidget):
         self.bridge.windowsChanged.connect(self._rebuild_platforms)
         self.bridge.activatedChanged.connect(self._on_activated)
         self.bridge.fullscreenChanged.connect(self._on_fullscreen)
+        self.commanded = None
+        self.pending_command = None
+        self.pending_secs = 0
         self.game_hidden = False
         self.fullscreen_now = False
         self.menu_guard = QTimer(self)
@@ -663,6 +686,7 @@ class Sirius(QWidget):
                         plats.append({"id": wid, "y": y, "x0": s0, "x1": s1, "wx": x})
         self.platforms = plats
         self._sync_platform()
+        self._lift_onto_dock()
 
     @staticmethod
     def _subtract(segs, a0, a1):
@@ -695,11 +719,18 @@ class Sirius(QWidget):
         self._fall()                     # pencere gitti -> düş
 
     def _fall(self):
+        # uyuyor/oturuyorsa yere inince kaldığı yerden devam etsin
+        if self.state in ("sleep", "sit") and not self.reminding:
+            self.pending_command = self.state
+            self.pending_secs = max(3, self.state_ticks * TICK_MS / 1000)
+            self.pending_was_cmd = self.commanded == self.state
+            self.after_land = self.state
+        else:
+            self.after_land = "idle"
         self.plat = None
         self.airborne = True
         self.thrown = False
         self.vx = self.vy = 0.0
-        self.after_land = "idle"
         self.state = "fall"
         self.set_anim("held")
 
@@ -788,6 +819,19 @@ class Sirius(QWidget):
     def _docks(self):
         return [p for p in self.platforms if p.get("dock")]
 
+    def _lift_onto_dock(self):
+        """Panel (yeniden) göründüğünde altında kalan Sirius'u durumunu bozmadan üstüne al."""
+        if self.plat is not None or self.airborne or self.dragging or not self.isVisible():
+            return
+        c = self.center_x()
+        for p in self._docks():
+            if p["x0"] < c < p["x1"]:
+                self.plat = p
+                self.x = min(max(self.x, self.min_x()), self.max_x())
+                self.y = self.ground_y()
+                self.move(int(self.x), int(self.y))
+                return
+
     def _dock_check(self, after=None):
         """Zemindeyken önüne panel çıktıysa (ya da altında kaldıysa) üstüne zıpla."""
         if self.plat is not None or self.airborne:
@@ -859,6 +903,8 @@ class Sirius(QWidget):
         return len(a["frames"]) / a["fps"] * loops
 
     def set_state(self, state, seconds=None, keep_facing=False):
+        if state != getattr(self, "commanded", None):
+            self.commanded = None
         self.state = state
         if seconds is None:
             lo, hi = DURATIONS.get(state, (1, 2))
@@ -896,6 +942,26 @@ class Sirius(QWidget):
         else:
             self.set_state(pick)
 
+    # Menüden verilen komutlar: süreleri uzun, takip/panel/bildirim bölemez.
+    # Uyku tıklayınca (ya da 30 dk sonra) biter.
+    COMMANDS = {"sit": 90, "sleep": 30 * 60, "sniff": 8, "run": 4}
+
+    def command(self, state):
+        if self.dragging:
+            return
+        self.end_reminder()
+        if self.follow:
+            self.actions_["follow"].setChecked(False)
+        self.climb = None
+        secs = self.COMMANDS[state]
+        if self.airborne:                      # havadaysa yere inince uygula
+            self.after_land = state
+            self.pending_secs = secs
+            self.pending_command = state
+            return
+        self.set_state(state, secs, keep_facing=True)
+        self.commanded = state
+
     def wake(self, stretch=True):
         if stretch:
             self.set_state("stretch", self.anim_seconds("stretch"))
@@ -916,9 +982,12 @@ class Sirius(QWidget):
         self.state = "jump"
         self.set_anim("jump")
 
-    def on_notification(self):
+    def on_notification(self, app=""):
         if (not self.settings["notify_bark"] or not self.isVisible() or self.dragging
                 or self.airborne or self.reminding):
+            return
+        # uyuyorsa ya da bir komutu (otur vb.) yerine getiriyorsa bölme
+        if self.state == "sleep" or self.commanded:
             return
         self.set_state("alert", self.anim_seconds("alert"))
 
@@ -1039,6 +1108,14 @@ class Sirius(QWidget):
         self.ignore_plat = None
         self.y = self.ground_y()
         nxt, self.after_land = self.after_land, "idle"
+        pending = getattr(self, "pending_command", None)
+        self.pending_command = None
+        if pending and nxt == pending:
+            was_cmd = getattr(self, "pending_was_cmd", True)
+            self.pending_was_cmd = True
+            self.set_state(pending, self.pending_secs, keep_facing=True)
+            self.commanded = pending if was_cmd else None
+            return
         if self.reminding:
             self.state = "walk"
             return
@@ -1057,7 +1134,8 @@ class Sirius(QWidget):
             self._climb_step()
             return
 
-        if self.plat is None and self._docks() and self._dock_check():
+        if (self.plat is None and self.state in ("walk", "run") and self._docks()
+                and self._dock_check()):
             return
 
         if s in ("walk", "run"):
@@ -1232,10 +1310,10 @@ class Sirius(QWidget):
 
         # sağ tık menüsü
         pm = self.pet_menu = QMenu()
-        for label, fn in [("Otur", lambda: self.set_state("sit")),
-                          ("Uyu", lambda: self.set_state("sleep")),
-                          ("Kokla", lambda: self.set_state("sniff")),
-                          ("Zoomies!", lambda: self.set_state("run", 4)),
+        for label, fn in [("Otur", lambda: self.command("sit")),
+                          ("Uyu", lambda: self.command("sleep")),
+                          ("Kokla", lambda: self.command("sniff")),
+                          ("Zoomies!", lambda: self.command("run")),
                           ("Havla", self.bark),
                           ("Bir pencereye çık", self._climb_now)]:
             a = pm.addAction(label)
@@ -1294,8 +1372,10 @@ class Sirius(QWidget):
     def _game_mode_toggled(self):
         if self.settings["game_mode"]:
             self._on_fullscreen(self.fullscreen_now)
-        elif self.game_hidden:
-            self._on_fullscreen(False)
+        elif self.game_hidden:            # oyun modu kapatıldı -> hemen geri gel
+            self.game_hidden = False
+            self.show()
+            self.raise_()
 
     def _on_activated(self):
         if self._menus() and time.monotonic() - getattr(self, "menu_opened", 0) > 0.3:

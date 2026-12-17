@@ -18,6 +18,8 @@ Kalıcı kurulum + oturum açılışında otomatik başlatma: `./install.sh`
 | Sol tık | Havlar ya da zıplar (uyuyorsa gerinerek uyanır) |
 | Sürükle & bırak | Tutar, fırlatırsan düşer (pencere üstüne de konabilir) |
 | Sağ tık | Otur, Uyu, Kokla, Zoomies!, Havla, Bir pencereye çık, Peşimden gel, Ayarlar |
+
+Menü komutlarını Sirius bölünmeden yerine getirir: **Uyu** sen tıklayana kadar (en fazla 30 dk), **Otur** 1,5 dk sürer. Komut verince "Peşimden gel" kapanır; uyurken ya da otururken bildirimlere havlamaz.
 | Tepsi ikonu | Sol tık: göster/gizle. Sağ tık: Yanıma çağır, Peşimden gel, Ayarlar, Çıkış |
 
 ## Özellikler (hepsi Ayarlar menüsünden açılıp kapanır)
@@ -30,6 +32,8 @@ Kalıcı kurulum + oturum açılışında otomatik başlatma: `./install.sh`
   yürürken panele gelince üstüne zıplar, üstünde yürür, diğer uçtan iner. Panelin üstünde
   havada duruyor ya da panele gömülüyorsa `settings.json` içindeki `panel_inset` değerini
   değiştir (varsayılan 8; havada duruyorsa büyüt, gömülüyorsa küçült).
+  Panelin otomatik gizleniyor ya da pencerelerden kaçıyorsa: panel içe çekilince Sirius aşağı
+  iner (uyuyorsa uyumaya devam eder), panel geri gelince altında kalan Sirius'u yukarı kaldırır.
 - **Oyun modu (KDE):** Aktif pencere tam ekran olunca (oyun, tam ekran video, kenarlıksız
   tam ekran oyunlar dahil) Sirius gizlenir, çıkınca geri gelir. Böylece oyunun önüne
   geçmez ve KWin'in tam ekran optimizasyonunu (direct scanout) bozmaz.
@@ -37,11 +41,13 @@ Kalıcı kurulum + oturum açılışında otomatik başlatma: `./install.sh`
 - **Saat başı mola hatırlat:** 09:00–23:00 arası her saat başı ekranın sağına bir kapı çıkar,
   Sirius kapının önüne koşup havlar: "Mola zamanı! Biraz yürüyelim mi?" Sirius'a, kapıya
   ya da balona tıklayınca kapanır. "Mola hatırlatıcısını şimdi dene" ile test edebilirsin.
-- **Bildirimlere havlasın:** Herhangi bir masaüstü bildirimi (e-posta, mesaj...) gelince
-  "!" ile başını kaldırıp bir kere havlar.
+- **Bildirimlere havlasın:** Bir masaüstü bildirimi (e-posta, mesaj...) gelince "!" ile başını
+  kaldırıp bir kere havlar. Şarkı değişince bildirim gönderen müzik çalarları (Spotify vb.)
+  yok sayar; uyurken uyanmaz.
 
 Saat aralıkları `~/.config/sirius-pet/settings.json` içinden değiştirilebilir
 (`night_start`, `night_end`, `break_start`, `break_end`).
+
 
 ## Seçenekler
 ```
